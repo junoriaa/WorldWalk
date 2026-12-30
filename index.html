@@ -1,0 +1,1026 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WorldWalk POV — 3D Globe, Map &amp; First-Person Walk-Through</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+  <style>
+    /* Explicit reset & fallback layout rules so UI stays crisp even without Tailwind */
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #070b14;
+      color: #e2e8f0;
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .hidden {
+      display: none !important;
+    }
+    .view-layer {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+    #globe-canvas, #pov-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+    }
+    #globe-canvas { cursor: grab; }
+    #globe-canvas:active { cursor: grabbing; }
+
+    .glass {
+      background: rgba(9, 15, 29, 0.84);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+    }
+    .hud-header {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      z-index: 40;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .hud-header > * { pointer-events: auto; }
+    .brand-pill {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 14px;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: #34d399;
+      box-shadow: 0 0 10px #34d399;
+      flex-shrink: 0;
+    }
+    .nav-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn-hud {
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: rgba(15, 23, 42, 0.86);
+      color: #f1f5f9;
+      border-radius: 12px;
+      padding: 8px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .btn-hud:hover {
+      background: rgba(30, 41, 59, 0.96);
+      border-color: rgba(56, 189, 248, 0.55);
+    }
+
+    /* Left Directory Drawer */
+    .left-drawer {
+      position: fixed;
+      left: 12px;
+      top: 74px;
+      bottom: 12px;
+      width: 276px;
+      max-width: calc(100vw - 24px);
+      z-index: 25;
+      border-radius: 18px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .search-input {
+      width: 100%;
+      border-radius: 10px;
+      border: 1px solid rgba(71, 85, 105, 0.85);
+      background: rgba(15, 23, 42, 0.92);
+      color: #f8fafc;
+      padding: 9px 11px;
+      font-size: 12px;
+      outline: none;
+    }
+    .search-input:focus { border-color: #38bdf8; }
+    .country-list {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding-right: 4px;
+    }
+    .country-item {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      padding: 8px 10px;
+      color: #e2e8f0;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+    }
+    .country-item:hover { background: rgba(30, 41, 59, 0.82); }
+    .country-item.active {
+      background: rgba(14, 165, 233, 0.2);
+      border-color: rgba(56, 189, 248, 0.5);
+    }
+
+    /* Right Inspector Drawer */
+    .right-drawer {
+      position: fixed;
+      right: 12px;
+      top: 74px;
+      bottom: 12px;
+      width: 384px;
+      max-width: calc(100vw - 24px);
+      z-index: 25;
+      border-radius: 18px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow-y: auto;
+      transform: translateX(115%);
+      transition: transform 0.28s ease;
+    }
+    .right-drawer.open { transform: translateX(0); }
+
+    .stat-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .stat-card {
+      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid rgba(51, 65, 85, 0.85);
+      border-radius: 10px;
+      padding: 8px;
+      font-size: 11px;
+    }
+    .stat-label { color: #94a3b8; font-size: 10px; }
+    .stat-val { color: #f8fafc; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    #map-canvas-fallback, #leaflet-map {
+      width: 100%;
+      height: 176px;
+      border-radius: 12px;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: #09172a;
+      display: block;
+    }
+
+    .btn-primary {
+      width: 100%;
+      border: none;
+      border-radius: 12px;
+      padding: 11px 14px;
+      background: linear-gradient(90deg, #10b981, #0ea5e9);
+      color: #041019;
+      font-weight: 800;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .btn-primary:hover { filter: brightness(1.08); }
+
+    /* POV HUD */
+    .pov-top-left {
+      position: fixed;
+      left: 12px;
+      top: 74px;
+      z-index: 25;
+      border-radius: 14px;
+      padding: 10px 14px;
+      max-width: 72vw;
+    }
+    .pov-top-right {
+      position: fixed;
+      right: 12px;
+      top: 74px;
+      z-index: 25;
+      border-radius: 14px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      width: 142px;
+    }
+    .pov-dome-bar {
+      position: fixed;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%);
+      z-index: 25;
+      width: min(540px, calc(100vw - 24px));
+      border-radius: 14px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .pov-inset-box {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      z-index: 25;
+      border-radius: 14px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+    #pov-inset-map {
+      width: 148px;
+      height: 94px;
+      border-radius: 10px;
+      background: #071324;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      display: block;
+    }
+    #joystick-zone {
+      position: fixed;
+      left: 20px;
+      bottom: 20px;
+      z-index: 25;
+      width: 104px;
+      height: 104px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      touch-action: none;
+    }
+    #joystick-knob {
+      width: 40px;
+      height: 40px;
+      border-radius: 999px;
+      background: #34d399;
+      border: 2px solid rgba(255, 255, 255, 0.75);
+    }
+
+    /* Modals */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(0, 0, 0, 0.72);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-card {
+      width: 100%;
+      max-width: 520px;
+      border-radius: 18px;
+      padding: 18px;
+      max-height: 82vh;
+      overflow-y: auto;
+    }
+    .scroll-thin::-webkit-scrollbar { width: 6px; }
+    .scroll-thin::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35);
+      border-radius: 999px;
+    }
+  </style>
+</head>
+<body>
+  <!-- TOP HUD BAR -->
+  <header class="hud-header">
+    <div class="glass brand-pill">
+      <div class="brand-dot"></div>
+      <div>
+        <div style="font-size:13px;font-weight:700;color:#fff;line-height:1.1">WorldWalk POV</div>
+        <div style="font-size:11px;color:#94a3b8;margin-top:2px">3D Globe · Opt-In Map · POV Walk</div>
+      </div>
+    </div>
+
+    <div class="nav-actions">
+      <button id="btn-preview-mode" type="button" class="btn-hud" style="color:#fcd34d">Status</button>
+      <button id="btn-passport" type="button" class="btn-hud">
+        Passport: <span id="passport-count" style="color:#34d399">0/25</span>
+      </button>
+      <button id="btn-back-globe" type="button" class="btn-hud hidden" style="color:#7dd3fc">
+        ← Back to Globe
+      </button>
+    </div>
+  </header>
+
+  <!-- RUNTIME STATUS MODAL/CARD -->
+  <div id="preview-banner" class="hidden modal-backdrop" style="align-items:flex-start;padding-top:76px;background:rgba(0,0,0,0.45)">
+    <div class="glass modal-card" style="max-width:640px">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+        <div>
+          <div style="font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#fcd34d;font-weight:700">Runtime Guardrails</div>
+          <div style="font-size:15px;font-weight:700;color:#fff;margin-top:2px">WorldWalk POV Environment Check</div>
+          <div id="env-status" style="font-size:12px;color:#cbd5e1;margin-top:4px">Checking WebGL &amp; Leaflet...</div>
+        </div>
+        <button id="btn-close-preview" type="button" class="btn-hud">Hide</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- VIEW 1: 3D GLOBE MAP -->
+  <main id="globe-view" class="view-layer">
+    <canvas id="globe-canvas"></canvas>
+
+    <aside class="glass left-drawer">
+      <input id="country-search" type="text" class="search-input" placeholder="Search 25 countries, capitals..." />
+      <div id="country-list" class="country-list scroll-thin"></div>
+    </aside>
+
+    <section id="country-drawer" class="glass right-drawer scroll-thin">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+        <div>
+          <div id="drawer-continent" style="font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#38bdf8;font-weight:700"></div>
+          <h2 id="drawer-name" style="margin:2px 0 0;font-size:20px;font-weight:800;color:#fff"></h2>
+        </div>
+        <button id="btn-close-drawer" type="button" class="btn-hud">✕</button>
+      </div>
+
+      <div class="stat-grid">
+        <div class="stat-card"><div class="stat-label">Capital</div><div id="drawer-capital" class="stat-val"></div></div>
+        <div class="stat-card"><div class="stat-label">Language</div><div id="drawer-language" class="stat-val"></div></div>
+        <div class="stat-card"><div class="stat-label">Currency</div><div id="drawer-currency" class="stat-val"></div></div>
+      </div>
+
+      <p id="drawer-note" style="margin:0;font-size:12px;line-height:1.45;color:#cbd5e1"></p>
+
+      <div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
+          <span style="font-size:12px;font-weight:700;color:#f1f5f9">Map View</span>
+          <div style="display:flex;gap:6px">
+            <button id="btn-map-layer" type="button" class="btn-hud" style="padding:4px 8px;font-size:11px;color:#7dd3fc">Relief / Sat</button>
+            <button id="btn-optin-tiles" type="button" class="btn-hud" style="padding:4px 8px;font-size:11px;color:#fde68a">Live Tiles: OFF</button>
+          </div>
+        </div>
+        <canvas id="map-canvas-fallback" width="352" height="176"></canvas>
+        <div id="leaflet-map" class="hidden"></div>
+        <div id="map-fallback" style="font-size:11px;color:#94a3b8;margin-top:4px">Procedural 2D relief/satellite map active (zero 403 tile requests).</div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <div style="font-size:12px;font-weight:700;color:#f1f5f9">Where to Go</div>
+        <div id="spots-list" style="display:flex;flex-direction:column;gap:6px"></div>
+      </div>
+
+      <div style="border-top:1px solid rgba(51,65,85,.8);padding-top:10px">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <button id="btn-quiz" type="button" class="btn-hud" style="background:rgba(79,70,229,.8);border-color:rgba(129,140,248,.5)">Study Check</button>
+          <span id="quiz-score" style="font-size:12px;color:#94a3b8">Score: 0</span>
+        </div>
+        <p id="quiz-output" class="hidden" style="margin:8px 0 0;font-size:12px;color:#fde68a"></p>
+      </div>
+
+      <button id="btn-enter-pov" type="button" class="btn-primary">Enter POV Walk-Through</button>
+    </section>
+  </main>
+
+  <!-- VIEW 2: POV MODE -->
+  <section id="pov-view" class="view-layer hidden">
+    <canvas id="pov-canvas"></canvas>
+
+    <div class="glass pov-top-left">
+      <div id="pov-title" style="font-size:13px;font-weight:700;color:#fff"></div>
+      <div style="display:flex;gap:12px;font-size:11px;color:#cbd5e1;margin-top:4px">
+        <span>Heading: <strong id="pov-heading" style="color:#34d399">0° N</strong></span>
+        <span>Stamina: <strong id="pov-stamina" style="color:#38bdf8">100%</strong></span>
+      </div>
+      <div style="font-size:10px;color:#94a3b8;margin-top:3px">WASD/Arrows move · Shift sprint · Drag/lock look</div>
+    </div>
+
+    <div class="glass pov-top-right">
+      <canvas id="radar-canvas" width="110" height="110" style="border-radius:999px;background:#020617;border:1px solid #334155"></canvas>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%">
+        <button id="btn-pov-mode" type="button" class="btn-hud" style="padding:5px 6px;font-size:10px;color:#7dd3fc">3D Walk</button>
+        <button id="btn-railing-toggle" type="button" class="btn-hud" style="padding:5px 6px;font-size:10px;color:#fde68a">Overlook: ON</button>
+      </div>
+      <button id="btn-audio" type="button" class="btn-hud" style="width:100%;padding:5px 8px;font-size:11px">Ambient Audio: OFF</button>
+    </div>
+
+    <div id="dome-bar" class="glass pov-dome-bar hidden">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px">
+        <span id="dome-attribution" style="color:#fde68a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Procedural Cumulus &amp; Valley 360° Panorama</span>
+        <span style="padding:2px 6px;border-radius:6px;background:#0f172a;color:#cbd5e1">CORS-Safe</span>
+      </div>
+      <div style="display:flex;gap:8px">
+        <input id="dome-url-input" type="url" class="search-input" placeholder="Optional equirectangular image URL..." />
+        <button id="btn-dome-load" type="button" class="btn-hud" style="background:#0ea5e9;color:#041019">Load</button>
+      </div>
+    </div>
+
+    <div class="glass pov-inset-box">
+      <canvas id="pov-inset-map" width="148" height="94"></canvas>
+      <span style="font-size:10px;color:#94a3b8">Inset Map</span>
+    </div>
+
+    <div id="joystick-zone" class="glass">
+      <div id="joystick-knob"></div>
+    </div>
+  </section>
+
+  <!-- PASSPORT MODAL -->
+  <div id="passport-modal" class="modal-backdrop hidden">
+    <div class="glass modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <h3 style="margin:0;font-size:16px;font-weight:700;color:#fff">Visited Passport</h3>
+        <button id="btn-close-passport" type="button" class="btn-hud">✕</button>
+      </div>
+      <div id="passport-grid" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px"></div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const WORLD_DATA = [
+        { id: "twn", name: "Taiwan", continent: "Asia", lat: 23.7, lon: 121.0, zoom: 7, capital: "Taipei", language: "Mandarin", currency: "TWD (NT$)", note: "Mountainous island straddling the Tropic of Cancer with Pacific cliffs and lush valleys.", quiz: { q: "Which eastern county is famous for coastal cliffs and Qingshui/Taroko geology?", a: "Hualien County" }, spots: [
+          { name: "Hualien Pacific Cliffs & Overlook", lat: 23.99, lon: 121.62, sceneType: "coastal_cliffs" },
+          { name: "Taipei Valley Promenade", lat: 25.033, lon: 121.565, sceneType: "skyscrapers" }
+        ]},
+        { id: "khm", name: "Cambodia", continent: "Asia", lat: 12.5, lon: 104.9, zoom: 6, capital: "Phnom Penh", language: "Khmer", currency: "KHR (៛)", note: "Mekong riverfronts and jungle-draped sandstone sanctuaries.", quiz: { q: "What is the official currency of Cambodia?", a: "Khmer Riel (KHR)" }, spots: [{ name: "Mekong Terrace", lat: 11.568, lon: 104.932, sceneType: "coastal_cliffs" }] },
+        { id: "jpn", name: "Japan", continent: "Asia", lat: 36.2, lon: 138.2, zoom: 5, capital: "Tokyo", language: "Japanese", currency: "JPY (¥)", note: "Volcanic ridges, cedar valleys, and dense urban corridors.", quiz: { q: "What gates mark Shinto shrines?", a: "Torii gates" }, spots: [{ name: "Kyoto Rim", lat: 34.967, lon: 135.772, sceneType: "coastal_cliffs" }] },
+        { id: "fra", name: "France", continent: "Europe", lat: 46.2, lon: 2.2, zoom: 5, capital: "Paris", language: "French", currency: "EUR (€)", note: "River embankments and historic stone boulevards.", quiz: { q: "Which river flows through Paris?", a: "The Seine" }, spots: [{ name: "Champ de Mars", lat: 48.858, lon: 2.294, sceneType: "skyscrapers" }] },
+        { id: "usa", name: "United States", continent: "North America", lat: 39.8, lon: -98.5, zoom: 4, capital: "Washington, D.C.", language: "English", currency: "USD ($)", note: "Continental ranges, headlands, and skyscraper basins.", quiz: { q: "Which borough anchors Midtown?", a: "Manhattan" }, spots: [{ name: "Midtown Overlook", lat: 40.758, lon: -73.985, sceneType: "skyscrapers" }] },
+        { id: "gbr", name: "United Kingdom", continent: "Europe", lat: 54.0, lon: -2.0, zoom: 5, capital: "London", language: "English", currency: "GBP (£)", note: "Maritime islands and historic stone architecture.", quiz: { q: "Prime meridian longitude?", a: "0° Longitude" }, spots: [{ name: "Thames Bluff", lat: 51.503, lon: -0.119, sceneType: "skyscrapers" }] },
+        { id: "kor", name: "South Korea", continent: "Asia", lat: 36.5, lon: 127.8, zoom: 6, capital: "Seoul", language: "Korean", currency: "KRW (₩)", note: "Granite peaks framing the Han River.", quiz: { q: "Capital of South Korea?", a: "Seoul" }, spots: [{ name: "Han River Ridge", lat: 37.579, lon: 126.977, sceneType: "skyscrapers" }] },
+        { id: "ita", name: "Italy", continent: "Europe", lat: 42.5, lon: 12.5, zoom: 5, capital: "Rome", language: "Italian", currency: "EUR (€)", note: "Alpine passes and Mediterranean cliffs.", quiz: { q: "Western sea of Italy?", a: "Tyrrhenian Sea" }, spots: [{ name: "Caldera Rim", lat: 41.892, lon: 12.485, sceneType: "coastal_cliffs" }] },
+        { id: "esp", name: "Spain", continent: "Europe", lat: 40.4, lon: -3.7, zoom: 5, capital: "Madrid", language: "Spanish", currency: "EUR (€)", note: "Meseta plateau and Sierra Nevada foothills.", quiz: { q: "Currency of Spain?", a: "Euro (EUR)" }, spots: [{ name: "Gran Vía", lat: 40.42, lon: -3.705, sceneType: "skyscrapers" }] },
+        { id: "deu", name: "Germany", continent: "Europe", lat: 51.1, lon: 10.4, zoom: 5, capital: "Berlin", language: "German", currency: "EUR (€)", note: "Rhine and Danube corridors.", quiz: { q: "Capital of Germany?", a: "Berlin" }, spots: [{ name: "Spree Walk", lat: 52.516, lon: 13.377, sceneType: "skyscrapers" }] },
+        { id: "che", name: "Switzerland", continent: "Europe", lat: 46.8, lon: 8.2, zoom: 7, capital: "Bern", language: "German / French / Italian", currency: "CHF", note: "Glacial valleys and high Alpine ridges.", quiz: { q: "Main mountain range?", a: "The Alps" }, spots: [{ name: "Alpine Deck", lat: 46.55, lon: 7.98, sceneType: "coastal_cliffs" }] },
+        { id: "can", name: "Canada", continent: "North America", lat: 56.1, lon: -106.3, zoom: 3, capital: "Ottawa", language: "English / French", currency: "CAD ($)", note: "Boreal shield and Pacific cordilleras.", quiz: { q: "Capital of Canada?", a: "Ottawa" }, spots: [{ name: "Harbour Ridge", lat: 49.289, lon: -123.115, sceneType: "coastal_cliffs" }] },
+        { id: "mex", name: "Mexico", continent: "North America", lat: 23.6, lon: -102.5, zoom: 4, capital: "Mexico City", language: "Spanish", currency: "MXN ($)", note: "Highland basins and volcanic peaks.", quiz: { q: "Currency of Mexico?", a: "Mexican Peso" }, spots: [{ name: "Valley Terrace", lat: 19.692, lon: -98.843, sceneType: "coastal_cliffs" }] },
+        { id: "bra", name: "Brazil", continent: "South America", lat: -14.2, lon: -51.9, zoom: 4, capital: "Brasília", language: "Portuguese", currency: "BRL (R$)", note: "Atlantic escarpment and rainforests.", quiz: { q: "Primary language?", a: "Portuguese" }, spots: [{ name: "Headland Deck", lat: -22.971, lon: -43.182, sceneType: "coastal_cliffs" }] },
+        { id: "arg", name: "Argentina", continent: "South America", lat: -38.4, lon: -63.6, zoom: 4, capital: "Buenos Aires", language: "Spanish", currency: "ARS ($)", note: "Andean spires and Patagonian plains.", quiz: { q: "Capital of Argentina?", a: "Buenos Aires" }, spots: [{ name: "Riverfront", lat: -34.611, lon: -58.362, sceneType: "skyscrapers" }] },
+        { id: "per", name: "Peru", continent: "South America", lat: -9.2, lon: -75.0, zoom: 5, capital: "Lima", language: "Spanish / Quechua", currency: "PEN (S/)", note: "Andean terraces and Pacific bluffs.", quiz: { q: "Currency of Peru?", a: "Sol (PEN)" }, spots: [{ name: "Miraflores Bluff", lat: -12.121, lon: -77.03, sceneType: "coastal_cliffs" }] },
+        { id: "egy", name: "Egypt", continent: "Africa", lat: 26.8, lon: 30.8, zoom: 5, capital: "Cairo", language: "Arabic", currency: "EGP (£)", note: "Nile delta and limestone plateaus.", quiz: { q: "River of Egypt?", a: "The Nile" }, spots: [{ name: "Plateau Edge", lat: 29.979, lon: 31.134, sceneType: "coastal_cliffs" }] },
+        { id: "ken", name: "Kenya", continent: "Africa", lat: -0.02, lon: 37.9, zoom: 6, capital: "Nairobi", language: "Swahili / English", currency: "KES (KSh)", note: "Rift Valley highlands.", quiz: { q: "Rift feature?", a: "Great Rift Valley" }, spots: [{ name: "Highland Rim", lat: -1.292, lon: 36.821, sceneType: "skyscrapers" }] },
+        { id: "zaf", name: "South Africa", continent: "Africa", lat: -30.5, lon: 22.9, zoom: 5, capital: "Pretoria", language: "Zulu / English", currency: "ZAR (R)", note: "Cape Peninsula headlands.", quiz: { q: "Mountain beside Cape Town?", a: "Table Mountain" }, spots: [{ name: "Cape Bluff", lat: -34.356, lon: 18.497, sceneType: "coastal_cliffs" }] },
+        { id: "mar", name: "Morocco", continent: "Africa", lat: 31.8, lon: -7.1, zoom: 5, capital: "Rabat", language: "Arabic", currency: "MAD", note: "Atlas foothills and Atlantic coast.", quiz: { q: "Capital of Morocco?", a: "Rabat" }, spots: [{ name: "Corniche", lat: 33.595, lon: -7.66, sceneType: "coastal_cliffs" }] },
+        { id: "aus", name: "Australia", continent: "Oceania", lat: -25.3, lon: 133.8, zoom: 4, capital: "Canberra", language: "English", currency: "AUD ($)", note: "Sandstone harbours and eucalyptus ridges.", quiz: { q: "Capital of Australia?", a: "Canberra" }, spots: [{ name: "Harbour Bluff", lat: -33.856, lon: 151.215, sceneType: "coastal_cliffs" }] },
+        { id: "nzl", name: "New Zealand", continent: "Oceania", lat: -40.9, lon: 174.9, zoom: 5, capital: "Wellington", language: "English / Māori", currency: "NZD ($)", note: "Southern Alps and fjords.", quiz: { q: "Main islands?", a: "North & South Islands" }, spots: [{ name: "Wellington Ridge", lat: -41.286, lon: 174.776, sceneType: "coastal_cliffs" }] },
+        { id: "ind", name: "India", continent: "Asia", lat: 20.6, lon: 78.9, zoom: 4, capital: "New Delhi", language: "Hindi / English", currency: "INR (₹)", note: "Himalayan foothills and river plains.", quiz: { q: "Currency of India?", a: "Indian Rupee" }, spots: [{ name: "Plaza View", lat: 28.631, lon: 77.216, sceneType: "skyscrapers" }] },
+        { id: "tha", name: "Thailand", continent: "Asia", lat: 15.8, lon: 100.9, zoom: 5, capital: "Bangkok", language: "Thai", currency: "THB (฿)", note: "Chao Phraya delta and hills.", quiz: { q: "Capital of Thailand?", a: "Bangkok" }, spots: [{ name: "Riverfront", lat: 13.751, lon: 100.492, sceneType: "coastal_cliffs" }] },
+        { id: "isl", name: "Iceland", continent: "Europe", lat: 64.9, lon: -19.0, zoom: 6, capital: "Reykjavík", language: "Icelandic", currency: "ISK", note: "Mid-Atlantic Ridge basalt cliffs.", quiz: { q: "Tectonic boundary?", a: "Mid-Atlantic Ridge" }, spots: [{ name: "Basalt Coast", lat: 63.816, lon: -22.704, sceneType: "coastal_cliffs" }] }
+      ];
+
+      let selectedCountry = WORLD_DATA[0];
+      let selectedSpot = WORLD_DATA[0].spots[0];
+      let quizScore = 0;
+      let visited = new Set(["twn"]);
+
+      try {
+        const saved = JSON.parse(localStorage.getItem("worldwalk_passport") || "null");
+        if (Array.isArray(saved) && saved.length) visited = new Set(saved);
+      } catch (_) {}
+
+      const globeView = document.getElementById("globe-view");
+      const povView = document.getElementById("pov-view");
+      const drawer = document.getElementById("country-drawer");
+      const btnBackGlobe = document.getElementById("btn-back-globe");
+      const passportCount = document.getElementById("passport-count");
+      const previewBanner = document.getElementById("preview-banner");
+
+      function updatePassportUI() {
+        passportCount.textContent = `${visited.size}/${WORLD_DATA.length}`;
+        try { localStorage.setItem("worldwalk_passport", JSON.stringify([...visited])); } catch (_) {}
+        const grid = document.getElementById("passport-grid");
+        grid.innerHTML = WORLD_DATA.map(c => {
+          const stamped = visited.has(c.id);
+          return `<div style="padding:10px;border-radius:10px;border:1px solid ${stamped ? "rgba(52,211,153,.55)" : "rgba(51,65,85,.7)"};background:${stamped ? "rgba(6,78,59,.35)" : "rgba(15,23,42,.55)"};color:${stamped ? "#a7f3d0" : "#64748b"}">
+            <div style="font-weight:700;font-size:12px">${c.name}</div>
+            <div style="font-size:10px;margin-top:2px">${stamped ? "✓ Stamped" : "Unvisited"}</div>
+          </div>`;
+        }).join("");
+      }
+
+      const listEl = document.getElementById("country-list");
+      const searchEl = document.getElementById("country-search");
+      function renderCountryList(filter = "") {
+        const q = filter.trim().toLowerCase();
+        const rows = WORLD_DATA.filter(c => !q || c.name.toLowerCase().includes(q) || c.capital.toLowerCase().includes(q) || c.continent.toLowerCase().includes(q));
+        listEl.innerHTML = rows.map(c => `
+          <button type="button" data-id="${c.id}" class="country-item ${selectedCountry?.id === c.id ? "active" : ""}">
+            <div>
+              <div style="font-weight:700;color:#fff">${c.name}</div>
+              <div style="font-size:10px;color:#94a3b8">${c.continent} · ${c.capital}</div>
+            </div>
+            ${visited.has(c.id) ? '<span style="color:#34d399;font-size:11px">✓</span>' : ""}
+          </button>
+        `).join("");
+        listEl.querySelectorAll(".country-item").forEach(btn => {
+          btn.addEventListener("click", () => selectCountry(btn.dataset.id));
+        });
+      }
+
+      // 2D Relief Map (default) + Opt-In Leaflet
+      let map = null, streetLayer = null, satLayer = null, highlightCircle = null, isSat = true, liveTilesEnabled = false;
+      function drawReliefMapCanvas() {
+        const canvas = document.getElementById("map-canvas-fallback");
+        if (!canvas || !selectedCountry) return;
+        const ctx = canvas.getContext("2d");
+        const w = canvas.width, h = canvas.height, c = selectedCountry;
+        const bg = ctx.createLinearGradient(0, 0, w, h);
+        if (isSat) { bg.addColorStop(0, "#0b2545"); bg.addColorStop(0.5, "#134074"); bg.addColorStop(1, "#09192f"); }
+        else { bg.addColorStop(0, "#1e293b"); bg.addColorStop(1, "#0f172a"); }
+        ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+
+        for (let i = 0; i < 16; i++) {
+          const bx = ((i * 57 + c.lon * 2) % w + w) % w;
+          const by = ((i * 31 + c.lat * 2) % h + h) % h;
+          const g = ctx.createRadialGradient(bx, by, 2, bx, by, 26);
+          g.addColorStop(0, isSat ? "rgba(52,211,153,0.28)" : "rgba(148,163,184,0.22)");
+          g.addColorStop(1, "rgba(0,0,0,0)");
+          ctx.fillStyle = g; ctx.beginPath(); ctx.arc(bx, by, 26, 0, Math.PI * 2); ctx.fill();
+        }
+        const cx = ((c.lon + 180) / 360) * w;
+        const cy = ((90 - c.lat) / 180) * h;
+        ctx.strokeStyle = "#fbbf24"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = "#34d399"; ctx.beginPath(); ctx.arc(cx, cy, 4.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#f8fafc"; ctx.font = "600 11px Inter, sans-serif";
+        ctx.fillText(`${c.name} (${c.lat.toFixed(1)}°, ${c.lon.toFixed(1)}°)`, 10, h - 10);
+      }
+
+      function initMap() {
+        drawReliefMapCanvas();
+        if (!liveTilesEnabled || map || typeof L === "undefined") return;
+        try {
+          map = L.map("leaflet-map", { attributionControl: false }).setView([selectedCountry.lat, selectedCountry.lon], selectedCountry.zoom);
+          streetLayer = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18 });
+          satLayer = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 18 }).addTo(map);
+        } catch (_) {
+          map = null; liveTilesEnabled = false;
+          document.getElementById("leaflet-map").classList.add("hidden");
+          document.getElementById("map-canvas-fallback").classList.remove("hidden");
+        }
+      }
+
+      // 3D Globe
+      let gScene = null, gCamera = null, gRenderer = null, earthMesh = null, cloudsMesh = null, globeRing = null, pinGroup = null;
+      let isDraggingGlobe = false, prevMouse = { x: 0, y: 0 }, targetRot = { x: 0.35, y: -2.1 };
+      const raycaster = typeof THREE !== "undefined" ? new THREE.Raycaster() : null;
+      const pointer = typeof THREE !== "undefined" ? new THREE.Vector2() : null;
+
+      function makeFallbackEarthTexture() {
+        const c = document.createElement("canvas"); c.width = 1024; c.height = 512;
+        const ctx = c.getContext("2d");
+        const grad = ctx.createLinearGradient(0, 0, 0, 512);
+        grad.addColorStop(0, "#0b2545"); grad.addColorStop(0.5, "#0e4d7a"); grad.addColorStop(1, "#091d36");
+        ctx.fillStyle = grad; ctx.fillRect(0, 0, 1024, 512);
+        const masses = [
+          [180, 155, 115, 62, "#2f6f4e"], [285, 315, 68, 95, "#2b6cb0"], [520, 130, 82, 46, "#3b7a57"],
+          [545, 255, 76, 96, "#6b705c"], [735, 175, 155, 84, "#386641"], [845, 355, 62, 42, "#7f6a47"]
+        ];
+        masses.forEach(([x, y, rx, ry, col]) => {
+          const rg = ctx.createRadialGradient(x, y, 8, x, y, Math.max(rx, ry));
+          rg.addColorStop(0, col); rg.addColorStop(1, "rgba(47,111,78,0)");
+          ctx.fillStyle = rg; ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0.2, 0, Math.PI * 2); ctx.fill();
+        });
+        ctx.fillStyle = "rgba(241,245,249,0.88)";
+        ctx.fillRect(0, 0, 1024, 34); ctx.fillRect(0, 478, 1024, 34);
+        ctx.fillStyle = "rgba(253,224,71,0.55)";
+        WORLD_DATA.forEach(cData => {
+          const px = ((cData.lon + 180) / 360) * 1024;
+          const py = ((90 - cData.lat) / 180) * 512;
+          ctx.beginPath(); ctx.arc(px, py, 2.4, 0, Math.PI * 2); ctx.fill();
+        });
+        return new THREE.CanvasTexture(c);
+      }
+
+      function makeCloudCanvasTexture() {
+        const c = document.createElement("canvas"); c.width = 512; c.height = 256;
+        const ctx = c.getContext("2d");
+        for (let i = 0; i < 150; i++) {
+          ctx.fillStyle = `rgba(255,255,255,${0.08 + (i % 5) * 0.04})`;
+          ctx.beginPath(); ctx.ellipse((i * 53) % 512, 24 + ((i * 29) % 208), 22 + (i % 18), 6 + (i % 7), 0, 0, Math.PI * 2); ctx.fill();
+        }
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        return tex;
+      }
+
+      function latLonToVec3(lat, lon, radius) {
+        const phi = (90 - lat) * Math.PI / 180;
+        const theta = (lon + 180) * Math.PI / 180;
+        return new THREE.Vector3(-radius * Math.sin(phi) * Math.cos(theta), radius * Math.cos(phi), radius * Math.sin(phi) * Math.sin(theta));
+      }
+
+      function initGlobe() {
+        const canvas = document.getElementById("globe-canvas");
+        if (!canvas || typeof THREE === "undefined") return;
+        try {
+          gScene = new THREE.Scene();
+          gCamera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+          gCamera.position.z = 3.15;
+          gRenderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+          gRenderer.setSize(window.innerWidth, window.innerHeight);
+          gRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+
+          gScene.add(new THREE.AmbientLight(0xdbeafe, 0.9));
+          const dir = new THREE.DirectionalLight(0xfffbeb, 1.45);
+          dir.position.set(5, 3, 5); gScene.add(dir);
+
+          earthMesh = new THREE.Mesh(new THREE.SphereGeometry(1.15, 64, 64), new THREE.MeshStandardMaterial({ map: makeFallbackEarthTexture(), roughness: 0.72 }));
+          gScene.add(earthMesh);
+
+          cloudsMesh = new THREE.Mesh(new THREE.SphereGeometry(1.172, 48, 48), new THREE.MeshStandardMaterial({ map: makeCloudCanvasTexture(), transparent: true, opacity: 0.55, depthWrite: false }));
+          earthMesh.add(cloudsMesh);
+
+          const atmoMat = new THREE.ShaderMaterial({
+            transparent: true, blending: THREE.AdditiveBlending, side: THREE.BackSide,
+            vertexShader: `varying vec3 vN; void main(){ vN = normalize(normalMatrix*normal); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+            fragmentShader: `varying vec3 vN; void main(){ float i = pow(0.64 - dot(vN, vec3(0.0,0.0,1.0)), 3.0); gl_FragColor = vec4(0.25,0.72,1.0,1.0)*max(i,0.0); }`
+          });
+          gScene.add(new THREE.Mesh(new THREE.SphereGeometry(1.26, 48, 48), atmoMat));
+
+          try {
+            const loader = new THREE.TextureLoader();
+            loader.setCrossOrigin("anonymous");
+            loader.load("https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg", tex => {
+              if (earthMesh && earthMesh.material) { earthMesh.material.map = tex; earthMesh.material.needsUpdate = true; }
+            });
+          } catch (_) {}
+
+          pinGroup = new THREE.Group();
+          const pinGeo = new THREE.SphereGeometry(0.024, 12, 12);
+          WORLD_DATA.forEach(c => {
+            const pin = new THREE.Mesh(pinGeo, new THREE.MeshBasicMaterial({ color: 0x34d399 }));
+            pin.position.copy(latLonToVec3(c.lat, c.lon, 1.18));
+            pin.userData.countryId = c.id;
+            pinGroup.add(pin);
+          });
+          earthMesh.add(pinGroup);
+
+          globeRing = new THREE.Mesh(new THREE.RingGeometry(0.036, 0.056, 24), new THREE.MeshBasicMaterial({ color: 0xfbbf24, side: THREE.DoubleSide, transparent: true, opacity: 0.9 }));
+          earthMesh.add(globeRing);
+
+          canvas.addEventListener("pointerdown", e => { isDraggingGlobe = true; prevMouse = { x: e.clientX, y: e.clientY }; });
+          window.addEventListener("pointermove", e => {
+            if (!isDraggingGlobe) return;
+            targetRot.y += (e.clientX - prevMouse.x) * 0.006;
+            targetRot.x = Math.max(-1.2, Math.min(1.2, targetRot.x + (e.clientY - prevMouse.y) * 0.006));
+            prevMouse = { x: e.clientX, y: e.clientY };
+          });
+          window.addEventListener("pointerup", () => { isDraggingGlobe = false; });
+          canvas.addEventListener("wheel", e => {
+            e.preventDefault();
+            gCamera.position.z = Math.max(1.85, Math.min(4.6, gCamera.position.z + e.deltaY * 0.0015));
+          }, { passive: false });
+          canvas.addEventListener("click", e => {
+            if (!raycaster || !pointer || !pinGroup || !gCamera) return;
+            const r = canvas.getBoundingClientRect();
+            pointer.x = ((e.clientX - r.left) / r.width) * 2 - 1;
+            pointer.y = -((e.clientY - r.top) / r.height) * 2 + 1;
+            raycaster.setFromCamera(pointer, gCamera);
+            const hits = raycaster.intersectObjects(pinGroup.children, false);
+            if (hits.length && hits[0].object.userData.countryId) selectCountry(hits[0].object.userData.countryId);
+          });
+
+          function animateGlobe() {
+            requestAnimationFrame(animateGlobe);
+            if (!gRenderer || !gScene || !gCamera || !earthMesh || globeView.classList.contains("hidden")) return;
+            if (!isDraggingGlobe) targetRot.y += 0.0011;
+            earthMesh.rotation.y += (targetRot.y - earthMesh.rotation.y) * 0.08;
+            earthMesh.rotation.x += (targetRot.x - earthMesh.rotation.x) * 0.08;
+            if (cloudsMesh) cloudsMesh.rotation.y += 0.0007;
+            if (globeRing) { const s = 1 + Math.sin(performance.now() * 0.005) * 0.25; globeRing.scale.set(s, s, 1); }
+            gRenderer.render(gScene, gCamera);
+          }
+          animateGlobe();
+        } catch (_) { gRenderer = null; }
+      }
+
+      function selectCountry(id) {
+        const c = WORLD_DATA.find(x => x.id === id);
+        if (!c) return;
+        selectedCountry = c; selectedSpot = c.spots[0];
+        renderCountryList(searchEl.value);
+
+        document.getElementById("drawer-continent").textContent = c.continent;
+        document.getElementById("drawer-name").textContent = c.name;
+        document.getElementById("drawer-capital").textContent = c.capital;
+        document.getElementById("drawer-language").textContent = c.language;
+        document.getElementById("drawer-currency").textContent = c.currency;
+        document.getElementById("drawer-note").textContent = c.note;
+        document.getElementById("quiz-output").classList.add("hidden");
+        drawer.classList.add("open");
+
+        if (globeRing) {
+          const pos = latLonToVec3(c.lat, c.lon, 1.185);
+          globeRing.position.copy(pos); globeRing.lookAt(pos.clone().multiplyScalar(2));
+        }
+        initMap();
+        if (map && liveTilesEnabled) map.setView([c.lat, c.lon], c.zoom);
+
+        const spotsEl = document.getElementById("spots-list");
+        spotsEl.innerHTML = c.spots.map((s, idx) => `
+          <div style="border-radius:10px;border:1px solid ${idx === 0 ? "rgba(52,211,153,.55)" : "rgba(51,65,85,.8)"};background:rgba(15,23,42,.8);padding:8px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <div>
+              <div style="font-size:12px;font-weight:700;color:#fff">${s.name}</div>
+              <div style="font-size:10px;color:#94a3b8">Scene: ${s.sceneType}</div>
+            </div>
+            <button type="button" data-idx="${idx}" class="btn-hud spot-pov-btn" style="padding:4px 10px;color:#34d399">POV</button>
+          </div>
+        `).join("");
+        spotsEl.querySelectorAll(".spot-pov-btn").forEach(btn => {
+          btn.addEventListener("click", () => { selectedSpot = c.spots[Number(btn.dataset.idx)]; enterPOV(); });
+        });
+
+        targetRot.y = -(c.lon + 90) * Math.PI / 180;
+        targetRot.x = c.lat * Math.PI / 180 * 0.45;
+      }
+
+      // POV Mode
+      let pScene = null, pCamera = null, pRenderer = null, povGroup = null, skyDome = null, overlookGroup = null;
+      let keys = {}, yaw = 0, pitch = 0, stamina = 100, isPointerDragging = false, lastP = { x: 0, y: 0 };
+      let joyVec = { x: 0, y: 0 }, audioCtx = null, audioOn = false, povMode = "walk", overlookOn = true;
+
+      function makeCumulusSkyTexture() {
+        const c = document.createElement("canvas"); c.width = 1024; c.height = 512;
+        const ctx = c.getContext("2d");
+        const sky = ctx.createLinearGradient(0, 0, 0, 320);
+        sky.addColorStop(0, "#2b5b84"); sky.addColorStop(0.55, "#8bb8d8"); sky.addColorStop(1, "#e2ecf2");
+        ctx.fillStyle = sky; ctx.fillRect(0, 0, 1024, 512);
+        for (let i = 0; i < 65; i++) {
+          const x = (i * 47) % 1024, y = 55 + ((i * 23) % 185), rad = 28 + (i % 6) * 14;
+          const cg = ctx.createRadialGradient(x, y, 4, x, y, rad);
+          cg.addColorStop(0, "rgba(255,255,255,0.92)"); cg.addColorStop(0.65, "rgba(226,232,240,0.55)"); cg.addColorStop(1, "rgba(148,163,184,0)");
+          ctx.fillStyle = cg; ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.fillStyle = "#3a5a40"; ctx.fillRect(0, 305, 1024, 207);
+        return new THREE.CanvasTexture(c);
+      }
+
+      function buildArchitecturalLandmark(sceneType) {
+        if (!pScene || !povGroup) return;
+        while (povGroup.children.length) povGroup.remove(povGroup.children[0]);
+
+        const ground = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), new THREE.MeshStandardMaterial({ color: 0x2d4a36, roughness: 0.92 }));
+        ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; povGroup.add(ground);
+
+        const rockMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.95 });
+        const snowMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.7 });
+        for (let i = 0; i < 26; i++) {
+          const ang = (i / 26) * Math.PI * 2, r = 82 + (i % 3) * 14, h = 24 + (i % 5) * 8;
+          const peak = new THREE.Mesh(new THREE.ConeGeometry(18, h, 7), rockMat);
+          peak.position.set(Math.cos(ang) * r, h * 0.45, Math.sin(ang) * r - 18);
+          const cap = new THREE.Mesh(new THREE.ConeGeometry(7.2, h * 0.36, 7), snowMat);
+          cap.position.set(peak.position.x, h * 0.76, peak.position.z);
+          povGroup.add(peak, cap);
+        }
+
+        const bldgMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.78 });
+        for (let i = -5; i <= 5; i++) {
+          const h = 11 + ((Math.abs(i * 11) % 6) * 4.5);
+          const b = new THREE.Mesh(new THREE.BoxGeometry(7.5, h, 7.5), bldgMat);
+          b.position.set(i * 12, h / 2, -38 - (Math.abs(i) % 3) * 7);
+          b.castShadow = b.receiveShadow = true; povGroup.add(b);
+        }
+
+        const treeColors = [0x166534, 0x15803d, 0x3f6212];
+        for (let i = 0; i < 40; i++) {
+          const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(2.2 + (i % 3) * 0.9, 1), new THREE.MeshStandardMaterial({ color: treeColors[i % treeColors.length], roughness: 0.88 }));
+          crown.position.set(((i * 29) % 76) - 38, 2.2 + (i % 2) * 1.4, -6 - ((i * 19) % 44));
+          crown.castShadow = true; povGroup.add(crown);
+        }
+
+        pScene.fog = new THREE.FogExp2(0x9ab8cc, 0.0095);
+        pScene.background = new THREE.Color(0x9ab8cc);
+      }
+
+      function initPOV() {
+        const canvas = document.getElementById("pov-canvas");
+        if (!canvas || typeof THREE === "undefined") return;
+        const w = canvas.clientWidth || window.innerWidth;
+        const h = canvas.clientHeight || window.innerHeight;
+        if (w <= 0 || h <= 0) return;
+
+        try {
+          pScene = new THREE.Scene();
+          povGroup = new THREE.Group();
+          pCamera = new THREE.PerspectiveCamera(68, w / h, 0.1, 320);
+          pCamera.position.set(0, 1.75, 5.5);
+
+          pRenderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+          pRenderer.setSize(w, h);
+          pRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+          pRenderer.shadowMap.enabled = true;
+
+          pScene.add(new THREE.AmbientLight(0xe2e8f0, 0.92));
+          const sun = new THREE.DirectionalLight(0xfffbeb, 1.5);
+          sun.position.set(22, 36, 18); sun.castShadow = true; pScene.add(sun);
+
+          const domeGeo = new THREE.SphereGeometry(180, 48, 32);
+          domeGeo.scale(-1, 1, 1);
+          skyDome = new THREE.Mesh(domeGeo, new THREE.MeshBasicMaterial({ map: makeCumulusSkyTexture() }));
+          pScene.add(skyDome, povGroup);
+
+          overlookGroup = new THREE.Group();
+          const rustMat = new THREE.MeshStandardMaterial({ color: 0x7c4a32, roughness: 0.88, metalness: 0.35 });
+          const topRail = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.12, 0.12), rustMat); topRail.position.set(0, 1.08, 3.3);
+          const midRail = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.08, 0.08), rustMat); midRail.position.set(0, 0.62, 3.3);
+          overlookGroup.add(topRail, midRail);
+          for (let x = -2.6; x <= 2.6; x += 0.65) {
+            const post = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.1, 8), rustMat);
+            post.position.set(x, 0.55, 3.3); overlookGroup.add(post);
+          }
+          const silMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.95 });
+          const shoulder = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.72, 0.34), silMat); shoulder.position.set(-0.62, 1.25, 4.75);
+          const pack = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.58, 0.28), new THREE.MeshStandardMaterial({ color: 0x4a3525, roughness: 0.92 })); pack.position.set(-0.64, 1.38, 5.02);
+          const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 12, 12), silMat); head.position.set(-0.62, 1.78, 4.72);
+          overlookGroup.add(shoulder, pack, head);
+          pScene.add(overlookGroup);
+
+          canvas.addEventListener("pointerdown", e => { isPointerDragging = true; lastP = { x: e.clientX, y: e.clientY }; });
+          window.addEventListener("pointermove", e => {
+            if (!isPointerDragging || povView.classList.contains("hidden")) return;
+            yaw -= (e.clientX - lastP.x) * 0.004;
+            pitch = Math.max(-1.1, Math.min(1.1, pitch - (e.clientY - lastP.y) * 0.004));
+            lastP = { x: e.clientX, y: e.clientY };
+          });
+          window.addEventListener("pointerup", () => { isPointerDragging = false; });
+          window.addEventListener("keydown", e => { keys[e.code] = true; });
+          window.addEventListener("keyup", e => { keys[e.code] = false; });
+
+          const zone = document.getElementById("joystick-zone"), knob = document.getElementById("joystick-knob");
+          let jActive = false;
+          zone.addEventListener("pointerdown", () => { jActive = true; });
+          window.addEventListener("pointermove", e => {
+            if (!jActive) return;
+            const r = zone.getBoundingClientRect();
+            const dx = Math.max(-36, Math.min(36, e.clientX - (r.left + r.width / 2)));
+            const dy = Math.max(-36, Math.min(36, e.clientY - (r.top + r.height / 2)));
+            knob.style.transform = `translate(${dx}px, ${dy}px)`;
+            joyVec = { x: dx / 36, y: dy / 36 };
+          });
+          window.addEventListener("pointerup", () => { jActive = false; knob.style.transform = "translate(0,0)"; joyVec = { x: 0, y: 0 }; });
+
+          const radar = document.getElementById("radar-canvas").getContext("2d");
+          const insetCtx = document.getElementById("pov-inset-map").getContext("2d");
+
+          function tickPOV() {
+            requestAnimationFrame(tickPOV);
+            if (!pRenderer || !pScene || !pCamera || povView.classList.contains("hidden")) return;
+            if (povMode === "walk") {
+              const fwd = (keys["KeyW"] || keys["ArrowUp"] ? 1 : 0) - (keys["KeyS"] || keys["ArrowDown"] ? 1 : 0) - joyVec.y;
+              const strafe = (keys["KeyD"] || keys["ArrowRight"] ? 1 : 0) - (keys["KeyA"] || keys["ArrowLeft"] ? 1 : 0) + joyVec.x;
+              const sprinting = (keys["ShiftLeft"] || keys["ShiftRight"]) && stamina > 5 && (fwd || strafe);
+              const speed = sprinting ? 0.24 : 0.12;
+              stamina = sprinting ? Math.max(0, stamina - 0.7) : Math.min(100, stamina + 0.35);
+              const sinY = Math.sin(yaw), cosY = Math.cos(yaw);
+              pCamera.position.x += (-sinY * fwd + cosY * strafe) * speed;
+              pCamera.position.z += (-cosY * fwd - sinY * strafe) * speed;
+            }
+            pCamera.rotation.order = "YXZ"; pCamera.rotation.y = yaw; pCamera.rotation.x = pitch;
+
+            const deg = ((Math.round((-yaw * 180 / Math.PI) % 360)) + 360) % 360;
+            const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+            document.getElementById("pov-heading").textContent = `${deg}° ${dirs[Math.round(deg / 45) % 8]}`;
+            document.getElementById("pov-stamina").textContent = `${Math.round(stamina)}%`;
+
+            radar.clearRect(0, 0, 110, 110);
+            radar.strokeStyle = "rgba(52,211,153,0.4)"; radar.beginPath(); radar.arc(55, 55, 45, 0, Math.PI * 2); radar.stroke();
+            radar.fillStyle = "#34d399"; radar.beginPath(); radar.arc(55, 55, 4, 0, Math.PI * 2); radar.fill();
+
+            insetCtx.fillStyle = "#071324"; insetCtx.fillRect(0, 0, 148, 94);
+            const mx = ((selectedCountry.lon + 180) / 360) * 148, my = ((90 - selectedCountry.lat) / 180) * 94;
+            insetCtx.fillStyle = "#fbbf24"; insetCtx.beginPath(); insetCtx.arc(mx, my, 4, 0, Math.PI * 2); insetCtx.fill();
+
+            pRenderer.render(pScene, pCamera);
+          }
+          tickPOV();
+        } catch (_) { pRenderer = null; }
+      }
+
+      function enterPOV() {
+        if (!selectedCountry) return;
+        globeView.classList.add("hidden");
+        povView.classList.remove("hidden");
+        btnBackGlobe.classList.remove("hidden");
+
+        requestAnimationFrame(() => {
+          if (!pScene) initPOV();
+          if (pRenderer && pCamera) {
+            const c = document.getElementById("pov-canvas");
+            const w = c.clientWidth || window.innerWidth, h = c.clientHeight || window.innerHeight;
+            if (w > 0 && h > 0) { pCamera.aspect = w / h; pCamera.updateProjectionMatrix(); pRenderer.setSize(w, h); }
+          }
+          const spot = selectedSpot || selectedCountry.spots[0];
+          buildArchitecturalLandmark(spot.sceneType);
+          if (pCamera) pCamera.position.set(0, 1.75, 5.5);
+          yaw = 0; pitch = 0; stamina = 100;
+          document.getElementById("pov-title").textContent = `${selectedCountry.name} — ${spot.name}`;
+          visited.add(selectedCountry.id); updatePassportUI(); renderCountryList(searchEl.value);
+        });
+      }
+
+      // Bindings
+      searchEl.addEventListener("input", () => renderCountryList(searchEl.value));
+      document.getElementById("btn-close-drawer").addEventListener("click", () => drawer.classList.remove("open"));
+      document.getElementById("btn-enter-pov").addEventListener("click", enterPOV);
+      btnBackGlobe.addEventListener("click", () => { povView.classList.add("hidden"); globeView.classList.remove("hidden"); btnBackGlobe.classList.add("hidden"); });
+      document.getElementById("btn-preview-mode").addEventListener("click", () => previewBanner.classList.toggle("hidden"));
+      document.getElementById("btn-close-preview").addEventListener("click", () => previewBanner.classList.add("hidden"));
+      document.getElementById("btn-passport").addEventListener("click", () => document.getElementById("passport-modal").classList.remove("hidden"));
+      document.getElementById("btn-close-passport").addEventListener("click", () => document.getElementById("passport-modal").classList.add("hidden"));
+      document.getElementById("btn-quiz").addEventListener("click", () => {
+        quizScore += 1;
+        document.getElementById("quiz-score").textContent = `Score: ${quizScore}`;
+        const out = document.getElementById("quiz-output");
+        out.textContent = `${selectedCountry.quiz.q} → ${selectedCountry.quiz.a}`;
+        out.classList.remove("hidden");
+      });
+      document.getElementById("btn-map-layer").addEventListener("click", () => {
+        isSat = !isSat; drawReliefMapCanvas();
+        if (map && streetLayer && satLayer) { if (isSat) { map.removeLayer(streetLayer); satLayer.addTo(map); } else { map.removeLayer(satLayer); streetLayer.addTo(map); } }
+      });
+      document.getElementById("btn-optin-tiles").addEventListener("click", () => {
+        liveTilesEnabled = !liveTilesEnabled;
+        document.getElementById("btn-optin-tiles").textContent = liveTilesEnabled ? "Live Tiles: ON" : "Live Tiles: OFF";
+        document.getElementById("leaflet-map").classList.toggle("hidden", !liveTilesEnabled);
+        document.getElementById("map-canvas-fallback").classList.toggle("hidden", liveTilesEnabled);
+        initMap();
+      });
+      document.getElementById("btn-pov-mode").addEventListener("click", () => {
+        povMode = povMode === "walk" ? "dome" : "walk";
+        document.getElementById("btn-pov-mode").textContent = povMode === "walk" ? "3D Walk" : "360° Dome";
+        document.getElementById("dome-bar").classList.toggle("hidden", povMode !== "dome");
+        if (povGroup) povGroup.visible = povMode === "walk";
+        if (overlookGroup) overlookGroup.visible = povMode === "walk" && overlookOn;
+      });
+      document.getElementById("btn-railing-toggle").addEventListener("click", () => {
+        overlookOn = !overlookOn;
+        document.getElementById("btn-railing-toggle").textContent = `Overlook: ${overlookOn ? "ON" : "OFF"}`;
+        if (overlookGroup) overlookGroup.visible = povMode === "walk" && overlookOn;
+      });
+      document.getElementById("btn-dome-load").addEventListener("click", () => {
+        const url = document.getElementById("dome-url-input").value.trim();
+        if (!url || !skyDome) return;
+        try {
+          const loader = new THREE.TextureLoader(); loader.setCrossOrigin("anonymous");
+          loader.load(url, tex => { skyDome.material.map = tex; skyDome.material.needsUpdate = true; document.getElementById("dome-attribution").textContent = `Panorama: ${url}`; });
+        } catch (_) {}
+      });
+      document.getElementById("btn-audio").addEventListener("click", () => {
+        try {
+          if (!audioCtx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            audioCtx = new AC();
+            const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+            osc.type = "sine"; osc.frequency.value = 110; gain.gain.value = 0.03;
+            osc.connect(gain); gain.connect(audioCtx.destination); osc.start(); audioOn = true;
+          } else if (audioOn) { audioCtx.suspend(); audioOn = false; }
+          else { audioCtx.resume(); audioOn = true; }
+        } catch (_) { audioOn = false; }
+        document.getElementById("btn-audio").textContent = `Ambient Audio: ${audioOn ? "ON" : "OFF"}`;
+      });
+
+      window.addEventListener("resize", () => {
+        if (gRenderer && gCamera) { gCamera.aspect = window.innerWidth / window.innerHeight; gCamera.updateProjectionMatrix(); gRenderer.setSize(window.innerWidth, window.innerHeight); }
+        if (pRenderer && pCamera) { pCamera.aspect = window.innerWidth / window.innerHeight; pCamera.updateProjectionMatrix(); pRenderer.setSize(window.innerWidth, window.innerHeight); }
+      });
+
+      document.getElementById("env-status").textContent = `Three.js: ${typeof THREE !== "undefined" ? "Ready" : "Fallback"} · Leaflet: ${typeof L !== "undefined" ? "Ready" : "Fallback"}`;
+      updatePassportUI();
+      initGlobe();
+      selectCountry("twn");
+    })();
+  </script>
+</body>
+</html>
